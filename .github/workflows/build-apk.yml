@@ -1,0 +1,155 @@
+name: Build Madify Desktop APK
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - version.json
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a release"
+        type: boolean
+        default: false
+      prev_tag:
+        description: "Release tag installed as the 'previous build' (updater test; empty on a fresh repo)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_B64:-}" ]; then echo "KEYSTORE_B64 secret is missing"; exit 1; fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/madify-release.jks"
+          ls -l "$RUNNER_TEMP/madify-release.jks"
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/madify-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Read the built file
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          ls -l "$APK"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt2" dump badging "$APK" | head -1
+          "$BT/apksigner" verify --print-certs "$APK" | head -6
+          unzip -l "$APK" | grep -E "lib/|classes.dex|assets/" | head -20
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: madify-release
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api-level: [ 30, 34 ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: madify-release
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install and drive the app on Android API ${{ matrix.api-level }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
+          script: |
+            bash .github/emulator-script.sh "${{ inputs.prev_tag || '' }}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-evidence-api${{ matrix.api-level }}
+          path: |
+            *.png
+            *.txt
+          if-no-files-found: warn
+
+  release:
+    needs: [ build, emulator ]
+    if: github.event_name == 'push' || inputs.publish == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: madify-release
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cp app-release.apk madify.apk
+          BT=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* | sort -V | tail -1)
+          LINE=$("$BT/aapt2" dump badging madify.apk | head -1)
+          VC=$(printf '%s' "$LINE" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          VN=$(printf '%s' "$LINE" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          TAG="v${VN}-${VC}"
+          echo "built file: versionName=$VN versionCode=$VC tag=$TAG"
+          # A tag and its asset are permanent: a link already handed to him must keep working,
+          # and two installs must be distinguishable. Never overwrite, always a new tag.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG already exists - refusing to overwrite a published build; bump versionCode"
+            exit 1
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --title "Madify $VN (versionCode $VC)" \
+            --notes "Madify $VN for Android, versionCode $VC, signed release build from commit ${GITHUB_SHA::7}." \
+            madify.apk
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets
+          # version.json is what the app actually reads: raw.githubusercontent.com has no
+          # per-address API quota, unlike api.github.com, which a phone shares with a carrier NAT.
+          SIZE=$(stat -c%s madify.apk)
+          printf '{"versionCode":%s,"versionName":"%s","sizeBytes":%s,"apkUrl":"https://github.com/%s/releases/download/%s/madify.apk","pageUrl":"https://github.com/%s/releases/tag/%s"}\n' \
+            "$VC" "$VN" "$SIZE" "$GITHUB_REPOSITORY" "$TAG" "$GITHUB_REPOSITORY" "$TAG" > version.json
+          cat version.json
+          git config user.name "madify-release"
+          git config user.email "release@madify.local"
+          git add version.json
+          git commit -m "version.json: $VN ($VC)" || true
+          git push origin HEAD:main || echo "version.json push skipped"
