@@ -32,7 +32,7 @@ find_text() {
 ensure_foreground() {
   for i in 1 2 3 4 5 6; do
     if adb shell dumpsys window 2>/dev/null | grep -q "mCurrentFocus.*madify"; then return 0; fi
-    adb shell am start -W -n com.madify.browser/.MainActivity >/dev/null 2>&1
+    adb shell am start -W -n com.madify.desktop/com.madify.desktop.MainActivity >/dev/null 2>&1
     sleep 6
   done
   echo "ensure_foreground: the app never took the focus"
@@ -69,13 +69,13 @@ if [ -n "$PREV" ]; then
   fi
 fi
 # grant before the process exists: changing this appop kills a running app
-adb shell appops set com.madify.browser REQUEST_INSTALL_PACKAGES allow || true
+adb shell appops set com.madify.desktop REQUEST_INSTALL_PACKAGES allow || true
 if [ -n "$PREV" ]; then
-adb shell am start -W -n com.madify.browser/.MainActivity
+adb shell am start -W -n com.madify.desktop/com.madify.desktop.MainActivity
 sleep 12
 ensure_foreground || true
 shot 00-previous
-adb shell dumpsys package com.madify.browser | grep -m3 -E "versionCode|versionName|firstInstallTime|lastUpdateTime" || true
+adb shell dumpsys package com.madify.desktop | grep -m3 -E "versionCode|versionName|firstInstallTime|lastUpdateTime" || true
 
 echo "=== 0b. does the installed build show an update card? ==="
 CARD=0
@@ -100,7 +100,7 @@ for i in 1 2 3 4 5 6; do
   shot "00b-update-tap-$i"
   {
     echo "--- t+$((i*5))s"
-    echo "pid: $(adb shell pidof com.madify.browser)"
+    echo "pid: $(adb shell pidof com.madify.desktop)"
     adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" || true
     adb shell dumpsys activity activities | grep -E "ResumedActivity" | head -2 || true
     adb logcat -d -v threadtime | grep -iE "MadifyUpdater|packageinstaller|INSTALL_FAILED" | tail -8
@@ -114,7 +114,7 @@ if find_text '=Update' || find_text '=Install'; then
   adb shell input tap "$TX" "$TY"
   sleep 15
   shot 00d-installed
-  adb shell dumpsys package com.madify.browser | grep -m2 versionCode || true
+  adb shell dumpsys package com.madify.desktop | grep -m2 versionCode || true
 else
   echo "no system installer on screen"
 fi
@@ -126,31 +126,31 @@ fi
 
 echo "=== 1. install the new build over it, no uninstall ==="
 adb install -r -d "$APK" || true
-adb shell appops set com.madify.browser REQUEST_INSTALL_PACKAGES allow || true
-adb shell dumpsys package com.madify.browser | grep -m3 -E "versionCode|versionName|firstInstallTime|lastUpdateTime" || true
-adb shell dumpsys package com.madify.browser | grep -q versionCode || exit 1
-adb shell am force-stop com.madify.browser
+adb shell appops set com.madify.desktop REQUEST_INSTALL_PACKAGES allow || true
+adb shell dumpsys package com.madify.desktop | grep -m3 -E "versionCode|versionName|firstInstallTime|lastUpdateTime" || true
+adb shell dumpsys package com.madify.desktop | grep -q versionCode || exit 1
+adb shell am force-stop com.madify.desktop
 
 echo "=== 1. cold launch to the home screen ==="
-adb shell am start -W -n com.madify.browser/.MainActivity
+adb shell am start -W -n com.madify.desktop/com.madify.desktop.MainActivity
 sleep 12
 shot 01-home
 
 echo "=== 2a. what user agent does a site actually see? ==="
-adb shell am force-stop com.madify.browser
-adb shell am start -W -a android.intent.action.VIEW -d "https://www.whatismybrowser.com/detect/what-is-my-user-agent/" -n com.madify.browser/.MainActivity
+adb shell am force-stop com.madify.desktop
+adb shell am start -W -a android.intent.action.VIEW -d "https://www.whatismybrowser.com/detect/what-is-my-user-agent/" -n com.madify.desktop/com.madify.desktop.MainActivity
 sleep 22
 shot 02-ua
 
 echo "=== 2b. a site that serves a different layout to phones ==="
-adb shell am force-stop com.madify.browser
-adb shell am start -W -a android.intent.action.VIEW -d "https://www.google.com/" -n com.madify.browser/.MainActivity
+adb shell am force-stop com.madify.desktop
+adb shell am start -W -a android.intent.action.VIEW -d "https://www.google.com/" -n com.madify.desktop/com.madify.desktop.MainActivity
 sleep 18
 shot 15-google
 
 echo "=== 2c. a site that bounces phones to m. ==="
-adb shell am force-stop com.madify.browser
-adb shell am start -W -a android.intent.action.VIEW -d "https://www.facebook.com/" -n com.madify.browser/.MainActivity
+adb shell am force-stop com.madify.desktop
+adb shell am start -W -a android.intent.action.VIEW -d "https://www.facebook.com/" -n com.madify.desktop/com.madify.desktop.MainActivity
 sleep 18
 shot 16-facebook
 adb shell dumpsys activity activities | grep -E "mResumedActivity" | head -1 || true
@@ -222,7 +222,7 @@ adb shell input keyevent 4
 sleep 2
 
 echo "=== 4. warm VIEW intent while the app is already running ==="
-adb shell am start -W -a android.intent.action.VIEW -d "https://example.org/" -n com.madify.browser/.MainActivity
+adb shell am start -W -a android.intent.action.VIEW -d "https://example.org/" -n com.madify.desktop/com.madify.desktop.MainActivity
 sleep 10
 shot 04-warm-intent
 
@@ -232,7 +232,7 @@ adb logcat -d -v threadtime > logcat.txt
 echo "=== crash markers ==="
 if grep -E "FATAL EXCEPTION|ANR in com.madify" logcat.txt; then echo "CRASH OR ANR PRESENT"; else echo "none"; fi
 echo "=== process ==="
-adb shell pidof com.madify.browser || echo "process not running"
+adb shell pidof com.madify.desktop || echo "process not running"
 
 cp /tmp/ui.xml ui.xml 2>/dev/null || true
 for f in 00-previous tap-trace.txt 02-ua 15-google 16-facebook 00b-update-tap-1 00b-update-tap-2 00b-update-tap-3 00b-update-tap-4 00b-update-tap-5 00b-update-tap-6 00c-update-ready 00d-installed 01-home 02-page 03-menu 13a-settings 13b-tabs 13-about 14-about-scrolled 05-extensions 07-protoolbox 08-mediahub 04-warm-intent; do
