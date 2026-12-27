@@ -583,6 +583,12 @@ class MainActivity : AppCompatActivity() {
             val w2 = secondWebView ?: WebView(this).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.userAgentString = DESKTOP_UA
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                settings.setSupportZoom(true)
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
                 webViewClient = WebViewClient()
                 loadUrl("https://www.google.com")
             }.also { secondWebView = it }
